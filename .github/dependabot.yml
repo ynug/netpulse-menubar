@@ -1,0 +1,8 @@
+# GitHub Actions の更新を受け取る（docs/SPEC.md 6章）
+# いまは外部の Action を使っていないが、使い始めたときに更新を受け取れるようにしておく
+version: 2
+updates:
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: weekly

@@ -1,0 +1,24 @@
+{
+  "configurations" : [
+    {
+      "id" : "6E1C2B4A-3F5D-4C8E-9A7B-1D2E3F4A5B6C",
+      "name" : "既定",
+      "options" : {
+
+      }
+    }
+  ],
+  "defaultOptions" : {
+
+  },
+  "testTargets" : [
+    {
+      "target" : {
+        "containerPath" : "container:Packages\/NetPulseKit",
+        "identifier" : "NetPulseCoreTests",
+        "name" : "NetPulseCoreTests"
+      }
+    }
+  ],
+  "version" : 1
+}

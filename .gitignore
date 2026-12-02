@@ -1,0 +1,59 @@
+# ===== 秘密情報（絶対にコミットしない） =====
+*.p12
+*.p8
+*.cer
+*.certSigningRequest
+*.mobileprovision
+*.provisionprofile
+*.keychain
+*.keychain-db
+.env
+.env.*
+*.pem
+*.key
+
+# ローカル専用のビルド設定（Team ID など）
+Config/Local.xcconfig
+
+# ===== macOS =====
+.DS_Store
+.AppleDouble
+.LSOverride
+._*
+
+# ===== Xcode =====
+xcuserdata/
+*.xcuserstate
+*.xcscmblueprint
+*.xccheckout
+DerivedData/
+build/
+*.moved-aside
+*.hmap
+*.ipa
+*.dSYM.zip
+*.dSYM
+*.xcresult
+
+# ===== Swift Package Manager =====
+.build/
+.swiftpm/
+Packages/*/.build/
+Packages/*/.swiftpm/
+
+# ===== 配布物 =====
+*.dmg
+*.zip
+dist/
+
+# ===== エディタ =====
+.vscode/
+.idea/
+*.swp
+
+# ===== Claude Code のローカル設定 =====
+.claude/settings.local.json
+
+# ===== 計測ファイル =====
+*.profraw
+*.profdata

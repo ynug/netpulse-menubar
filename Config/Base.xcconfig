@@ -1,0 +1,45 @@
+// NetPulse 共通ビルド設定
+// 秘密情報や Team ID はここに書かない。ローカル専用の設定は Local.xcconfig（gitignore済み）に書く
+
+PRODUCT_NAME = NetPulse
+PRODUCT_BUNDLE_IDENTIFIER = com.toarupc.NetPulse
+MARKETING_VERSION = 0.1.0
+CURRENT_PROJECT_VERSION = 1
+
+SDKROOT = macosx
+MACOSX_DEPLOYMENT_TARGET = 27.0
+SWIFT_VERSION = 6.0
+SWIFT_STRICT_CONCURRENCY = complete
+
+// Info.plist は自動生成し、Config/Info.plist の項目（ATS の例外）を追加する
+GENERATE_INFOPLIST_FILE = YES
+INFOPLIST_FILE = Config/Info.plist
+INFOPLIST_KEY_LSUIElement = YES
+INFOPLIST_KEY_CFBundleDisplayName = NetPulse
+INFOPLIST_KEY_LSApplicationCategoryType = public.app-category.utilities
+INFOPLIST_KEY_NSHumanReadableCopyright = Copyright © 2026 yuna. MIT License.
+// ローカルネットワークの許可（ルーター配布のDNSに直接問い合わせるため。docs/SPEC.md 4章）
+INFOPLIST_KEY_NSLocalNetworkUsageDescription = ルーターが配布しているDNSサーバーに直接問い合わせて、名前解決できるかを確認するために使います。LAN内の他の機器を探したり、通信したりすることはありません。
+
+// 署名：App Sandbox 無効、Hardened Runtime 有効
+// Team ID が無い場合はローカル実行用の署名（ad-hoc）になる
+CODE_SIGN_ENTITLEMENTS = NetPulse/NetPulse.entitlements
+CODE_SIGN_STYLE = Automatic
+CODE_SIGN_IDENTITY = -
+ENABLE_APP_SANDBOX = NO
+ENABLE_HARDENED_RUNTIME = YES
+ENABLE_USER_SCRIPT_SANDBOXING = YES
+
+ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon
+LOCALIZATION_PREFERS_STRING_CATALOGS = YES
+SWIFT_EMIT_LOC_STRINGS = YES
+COMBINE_HIDPI_IMAGES = YES
+LD_RUNPATH_SEARCH_PATHS = $(inherited) @executable_path/../Frameworks
+ENABLE_PREVIEWS = YES
+ALWAYS_SEARCH_USER_PATHS = NO
+CLANG_ENABLE_MODULES = YES
+ENABLE_STRICT_OBJC_MSGSEND = YES
+DEAD_CODE_STRIPPING = YES
+
+// ローカル専用の設定（存在すれば読み込む）
+#include? "Local.xcconfig"

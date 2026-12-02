@@ -1,0 +1,8 @@
+// ローカル専用のビルド設定の見本
+// このファイルを Local.xcconfig という名前でコピーして使う（Local.xcconfig は gitignore 済み。コミットしない）
+//
+//   cp Config/Local.xcconfig.example Config/Local.xcconfig
+
+// Apple Developer の Team ID（10文字の英数字）
+DEVELOPMENT_TEAM = XXXXXXXXXX
+CODE_SIGN_IDENTITY = Apple Development

@@ -1,0 +1,48 @@
+# push（main）と PR のときに、ビルドとテストだけを行う。署名・公証はしない（秘密情報を使わない）
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build-and-test:
+    name: ビルドとテスト
+    # Xcode 27 のランナーイメージ（macOS 27 / Apple Silicon）
+    runs-on: xcode-27
+    timeout-minutes: 30
+    steps:
+      # 外部 Action を使わずに、公開リポジトリから対象のコミットだけを取得する
+      - name: ソースを取得
+        env:
+          REPOSITORY: ${{ github.repository }}
+          SHA: ${{ github.sha }}
+        run: |
+          git init --quiet .
+          git remote add origin "https://github.com/${REPOSITORY}.git"
+          git fetch --quiet --depth 1 origin "${SHA}"
+          git checkout --quiet FETCH_HEAD
+
+      - name: Xcode のバージョン
+        run: xcodebuild -version
+
+      - name: ロジックのユニットテスト
+        run: swift test --package-path Packages/NetPulseKit
+
+      - name: アプリのビルド（署名なし）
+        run: |
+          xcodebuild build \
+            -project NetPulse.xcodeproj \
+            -scheme NetPulse \
+            -configuration Release \
+            -destination 'generic/platform=macOS' \
+            -derivedDataPath build/DerivedData \
+            CODE_SIGNING_ALLOWED=NO
