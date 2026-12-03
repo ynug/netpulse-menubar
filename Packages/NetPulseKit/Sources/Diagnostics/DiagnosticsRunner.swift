@@ -3,13 +3,13 @@ import NetPulseCore
 /// 段階チェックを手前から順に実行する
 public enum DiagnosticsRunner {
     public enum Scope: Sendable {
-        /// バックグラウンド（60秒ごと）：段階チェック1〜4
+        /// バックグラウンド（60秒ごと）：段階チェック1〜3。公開DNSがすべて失敗したときだけ HTTPS も確認する
         case background
-        /// ポップアップを開いたとき・再チェック：段階チェック1〜5、キャプティブポータル、パケットロス・ジッター（20回の ping）
+        /// ポップアップを開いたとき・再チェック：段階チェック1〜4、キャプティブポータル、パケットロス・ジッター（ゲートウェイへの20回の ping）
         case full
     }
 
-    /// 各段階で送る ping の回数
+    /// ゲートウェイに送る ping の回数
     static let pingCount = 3
 
     /// 段階チェックを実行する
@@ -48,27 +48,30 @@ public enum DiagnosticsRunner {
         await progress(input)
         guard !Task.isCancelled else { return input }
 
-        // パケットロス・ジッター（20回の ping、約4秒）は、段階チェックと並行して計測する
+        // パケットロス・ジッター（ゲートウェイへの20回の ping、約4秒）は、段階チェックと並行して計測する
         let qualityTask: Task<[PingOutcome], Never>? = scope == .full ? Task {
-            var targets = [CheckTargets.qualityExternalTarget]
-            if let router = config.router {
-                targets.insert(PingTarget(address: router, label: "ゲートウェイ"), at: 0)
-            }
-            return await pingAll(targets, count: CheckTargets.qualityPingCount)
+            guard let router = config.router else { return [] }
+            return await pingAll([PingTarget(address: router, label: "ゲートウェイ")], count: CheckTargets.qualityPingCount)
         } : nil
         defer { qualityTask?.cancel() }
 
-        // 3. 外部への接続 と 4. DNS は互いに独立しているので同時に行う（判定は両方の結果を使う）
+        // 3. DNS
         let dnsServers = config.dhcpDNSServers.map { DNSServer(address: $0, label: "ルーター", kind: .router) }
             + CheckTargets.publicDNSServers
-        async let pings = pingAll(CheckTargets.pingTargets, count: pingCount)
-        async let dns = queryAll(servers: dnsServers, names: CheckTargets.dnsQueryNames)
-        input.internet = await pings
-        input.dns = await dns
+        input.dns = await queryAll(servers: dnsServers, names: CheckTargets.dnsQueryNames)
         await progress(input)
-        guard scope == .full, !Task.isCancelled else { return input }
+        guard !Task.isCancelled else { return input }
 
-        // 5. Web（HTTPS とキャプティブポータル）
+        guard scope == .full else {
+            // バックグラウンドでは、公開DNSがすべて失敗したときだけ HTTPS で外に出られるかを確認する
+            // （公開DNSへの通信だけが遮断されているネットワークを 🔴 にしないため）
+            if DiagnosticsEvaluator.publicDNSAllFailed(input.dns ?? []) {
+                input.web = await probeAll(CheckTargets.httpsSites)
+            }
+            return input
+        }
+
+        // 4. Web（HTTPS とキャプティブポータル）
         async let web = probeAll(CheckTargets.httpsSites)
         async let captive = HTTPClient.captivePortal()
         input.web = await web

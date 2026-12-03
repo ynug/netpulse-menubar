@@ -6,8 +6,6 @@ import Testing
 struct DiagnosticsEvaluatorTests {
     // MARK: - テスト用の値
 
-    private let google = PingTarget(address: "8.8.8.8", label: "Google")
-    private let cloudflare = PingTarget(address: "1.1.1.1", label: "Cloudflare")
     private let routerDNS = DNSServer(address: "192.168.1.1", label: "ルーター", kind: .router)
     private let googleDNS = DNSServer(address: "8.8.8.8", label: "Google", kind: .publicResolver)
     private let cloudflareDNS = DNSServer(address: "1.1.1.1", label: "Cloudflare", kind: .publicResolver)
@@ -20,6 +18,14 @@ struct DiagnosticsEvaluatorTests {
 
     private let goodLocal = LocalInput(isConnected: true, interfaceName: "en0", ipv4: "192.168.1.23", hasRoutableIPv6: false)
 
+    private var webOK: [HTTPSOutcome] {
+        [HTTPSOutcome(site: siteA, result: .success(milliseconds: 120, statusCode: 301)), HTTPSOutcome(site: siteB, result: .success(milliseconds: 200, statusCode: 200))]
+    }
+
+    private var webDown: [HTTPSOutcome] {
+        [HTTPSOutcome(site: siteA, result: .failure(reason: "タイムアウト")), HTTPSOutcome(site: siteB, result: .failure(reason: "タイムアウト"))]
+    }
+
     private func dns(_ server: DNSServer, ok: Bool, ms: Double = 15) -> [DNSOutcome] {
         CheckTargets.dnsQueryNames.map { name in
             DNSOutcome(server: server, name: name, result: ok ? .success(milliseconds: ms, addresses: ["192.0.2.1"]) : .failure(reason: "タイムアウト"))
@@ -31,9 +37,8 @@ struct DiagnosticsEvaluatorTests {
         DiagnosticsInput(
             local: goodLocal,
             router: RouterInput(gatewayAddress: "192.168.1.1", statistics: ping([2, 3, 2])),
-            internet: [PingOutcome(target: google, statistics: ping([10, 12, 11])), PingOutcome(target: cloudflare, statistics: ping([5, 6, 5]))],
             dns: dns(routerDNS, ok: true) + dns(googleDNS, ok: true) + dns(cloudflareDNS, ok: true),
-            web: [HTTPSOutcome(site: siteA, result: .success(milliseconds: 120, statusCode: 301)), HTTPSOutcome(site: siteB, result: .success(milliseconds: 200, statusCode: 200))]
+            web: webOK
         )
     }
 
@@ -48,12 +53,19 @@ struct DiagnosticsEvaluatorTests {
         #expect(report.cause == .init(level: .ok, message: "問題は見つかりませんでした"))
     }
 
-    @Test("未実行の段階は結果に含めない（バックグラウンドは1〜4のみ）")
+    @Test("段階は Mac・ルーター・DNS・Web の4つ（外部への ping は行わない）")
+    func stages() {
+        #expect(DiagnosticStage.allCases == [.mac, .router, .dns, .web])
+        #expect(DiagnosticStage.allCases.map(\.rawValue) == [1, 2, 3, 4])
+    }
+
+    @Test("未実行の段階は結果に含めない（バックグラウンドは1〜3のみ）")
     func partialInput() {
         var input = healthy
         input.web = nil
         let report = DiagnosticsEvaluator.evaluate(input)
-        #expect(report.stages.map(\.stage) == [.mac, .router, .internet, .dns])
+        #expect(report.stages.map(\.stage) == [.mac, .router, .dns])
+        #expect(report.menuBarLevel == .ok)
         #expect(DiagnosticsEvaluator.evaluate(DiagnosticsInput()).cause == nil)
         #expect(DiagnosticsEvaluator.evaluate(DiagnosticsInput()).menuBarLevel == .unknown)
     }
@@ -124,12 +136,20 @@ struct DiagnosticsEvaluatorTests {
         #expect(DiagnosticsEvaluator.evaluateRouter(RouterInput(gatewayAddress: "192.168.1.1", statistics: stats), externalReachable: true, fastestExternalMs: 10).level == .warning)
     }
 
-    @Test("evaluate では外部 ping の最も速い中央値と比べる")
-    func routerComparedInFullEvaluation() {
+    @Test("evaluate では公開DNSの最も速い応答時間と比べる（ルーター配布のDNSは使わない）")
+    func routerComparedWithPublicDNS() {
         var input = healthy
         input.router = RouterInput(gatewayAddress: "192.168.1.1", statistics: ping([38, 37, 39]))
-        let report = DiagnosticsEvaluator.evaluate(input)
-        #expect(report.stages.first { $0.stage == .router }?.level == .ok)
+        // 公開DNSが 15ms でルーターより速い → 🟢
+        #expect(DiagnosticsEvaluator.evaluate(input).stage(.router)?.level == .ok)
+
+        // 公開DNSがルーターより遅ければ、ルーター配布のDNSが速くても 🟡
+        input.dns = dns(routerDNS, ok: true, ms: 5) + dns(googleDNS, ok: true, ms: 45) + dns(cloudflareDNS, ok: true, ms: 50)
+        #expect(DiagnosticsEvaluator.evaluate(input).stage(.router)?.level == .warning)
+
+        // 公開DNSのどれかが速ければ 🟢
+        input.dns = dns(routerDNS, ok: true) + dns(googleDNS, ok: false) + dns(cloudflareDNS, ok: true, ms: 12)
+        #expect(DiagnosticsEvaluator.evaluate(input).stage(.router)?.level == .ok)
     }
 
     @Test("中央値（奇数・偶数・空）")
@@ -153,14 +173,18 @@ struct DiagnosticsEvaluatorTests {
         let report = DiagnosticsEvaluator.evaluate(input)
         #expect(report.stage(.router)?.level == .warning)
         #expect(report.menuBarLevel == .warning)
+
+        // 公開DNSに届かなくても、HTTPS で接続できていれば外部に届いている
+        input.dns = dns(routerDNS, ok: true) + dns(googleDNS, ok: false) + dns(cloudflareDNS, ok: false)
+        #expect(DiagnosticsEvaluator.evaluate(input).stage(.router)?.level == .warning)
     }
 
     @Test("ルーターが応答せず外部にも届かなければ 🔴、原因はルーター")
     func routerDown() {
         var input = healthy
         input.router = RouterInput(gatewayAddress: "192.168.1.1", statistics: ping([]))
-        input.internet = [PingOutcome(target: google, statistics: ping([])), PingOutcome(target: cloudflare, statistics: ping([]))]
         input.dns = dns(routerDNS, ok: false) + dns(googleDNS, ok: false)
+        input.web = webDown
         let report = DiagnosticsEvaluator.evaluate(input)
         #expect(report.stage(.router)?.level == .error)
         #expect(report.menuBarLevel == .error)
@@ -173,66 +197,76 @@ struct DiagnosticsEvaluatorTests {
         #expect(DiagnosticsEvaluator.evaluateRouter(RouterInput(gatewayAddress: "192.168.1.1", statistics: nil), externalReachable: false).level == .unknown)
     }
 
-    // MARK: - 3. 外部への接続
+    // MARK: - 外部に出られるか（公開DNSと HTTPS）
 
-    @Test("外部 ping のしきい値（100ms）")
-    func internetThreshold() {
-        let slow = DiagnosticsEvaluator.evaluateInternet([PingOutcome(target: google, statistics: ping([100, 100, 100]))], publicDNSReachable: true)
-        #expect(slow.level == .warning)
-        let fast = DiagnosticsEvaluator.evaluateInternet([PingOutcome(target: google, statistics: ping([99, 99, 99]))], publicDNSReachable: true)
-        #expect(fast.level == .ok)
+    @Test("公開DNSがすべて失敗したか（確認できないものは数えない）")
+    func publicDNSAllFailed() {
+        #expect(DiagnosticsEvaluator.publicDNSAllFailed(dns(routerDNS, ok: true) + dns(googleDNS, ok: false) + dns(cloudflareDNS, ok: false)))
+        #expect(!DiagnosticsEvaluator.publicDNSAllFailed(dns(googleDNS, ok: false) + dns(cloudflareDNS, ok: true)))
+        // ルーター配布のDNSだけの失敗は対象外
+        #expect(!DiagnosticsEvaluator.publicDNSAllFailed(dns(routerDNS, ok: false) + dns(googleDNS, ok: true)))
+        // 名前の一部でも成功していれば、届いている
+        #expect(!DiagnosticsEvaluator.publicDNSAllFailed([
+            DNSOutcome(server: googleDNS, name: "google.com", result: .success(milliseconds: 10, addresses: ["192.0.2.1"])),
+            DNSOutcome(server: googleDNS, name: "apple.com", result: .failure(reason: "タイムアウト")),
+        ]))
+        #expect(!DiagnosticsEvaluator.publicDNSAllFailed([DNSOutcome(server: googleDNS, name: "google.com", result: .unavailable(reason: "x"))]))
+        #expect(!DiagnosticsEvaluator.publicDNSAllFailed([]))
     }
 
-    @Test("ping も外部DNSも全滅なら 🔴（外に出られない）")
-    func internetDown() {
+    @Test("公開DNSがすべて失敗し、HTTPS でも接続できなければ 🔴（外に出られない）")
+    func externalDown() {
         var input = healthy
-        input.internet = [PingOutcome(target: google, statistics: ping([])), PingOutcome(target: cloudflare, statistics: ping([]))]
-        input.dns = dns(routerDNS, ok: false) + dns(googleDNS, ok: false) + dns(cloudflareDNS, ok: false)
-        input.web = nil
+        input.dns = dns(routerDNS, ok: true) + dns(googleDNS, ok: false) + dns(cloudflareDNS, ok: false)
+        input.web = webDown
         let report = DiagnosticsEvaluator.evaluate(input)
-        #expect(report.stage(.internet)?.level == .error)
+        #expect(report.stage(.dns)?.level == .error)
         #expect(report.menuBarLevel == .error)
         #expect(report.cause?.message == "ルーターまでは届くが外に出られない → 回線かプロバイダーの障害の可能性")
     }
 
-    @Test("ping が全滅でも外部DNSに届けば 🟡（pingの遮断）")
-    func internetICMPBlocked() {
+    @Test("公開DNSがすべて失敗しても HTTPS で接続できれば 🟡（外部のDNSへの通信の遮断。社内のDNSのみのネットワーク）")
+    func publicDNSBlocked() {
         var input = healthy
-        input.internet = [PingOutcome(target: google, statistics: ping([])), PingOutcome(target: cloudflare, statistics: ping([]))]
+        input.dns = dns(routerDNS, ok: true) + dns(googleDNS, ok: false) + dns(cloudflareDNS, ok: false)
         let report = DiagnosticsEvaluator.evaluate(input)
-        #expect(report.stage(.internet)?.level == .warning)
+        #expect(report.stage(.dns)?.level == .warning)
         #expect(report.menuBarLevel == .warning)
-        #expect(report.cause?.message.contains("pingが遮断されている可能性") == true)
+        #expect(report.cause?.level == .warning)
+        #expect(report.cause?.message.contains("外部のDNS（8.8.8.8・1.1.1.1）への通信が遮断されている可能性") == true)
+
+        // バックグラウンドの確認（キャプティブポータル無しの HTTPS だけ）でも同じ
+        input.captivePortal = nil
+        #expect(DiagnosticsEvaluator.evaluate(input).menuBarLevel == .warning)
+    }
+
+    @Test("公開DNSがすべて失敗し、HTTPS を確認していなければ 🔴")
+    func publicDNSFailedWithoutWeb() {
+        var input = healthy
+        input.dns = dns(routerDNS, ok: true) + dns(googleDNS, ok: false) + dns(cloudflareDNS, ok: false)
+        input.web = nil
+        let report = DiagnosticsEvaluator.evaluate(input)
+        #expect(report.stage(.dns)?.level == .error)
+        #expect(report.menuBarLevel == .error)
     }
 
     @Test("ルーター配布のDNSだけが届いても「外部に届いた」とはみなさない")
     func routerDNSDoesNotCountAsExternal() {
-        let stage = DiagnosticsEvaluator.evaluate(DiagnosticsInput(
-            internet: [PingOutcome(target: google, statistics: ping([]))],
+        let report = DiagnosticsEvaluator.evaluate(DiagnosticsInput(
             dns: dns(routerDNS, ok: true) + dns(googleDNS, ok: false)
-        )).stage(.internet)
-        #expect(stage?.level == .error)
+        ))
+        #expect(report.menuBarLevel == .error)
     }
 
-    @Test("一部の宛先だけ届かなければ 🟡")
-    func internetPartial() {
-        let stage = DiagnosticsEvaluator.evaluateInternet(
-            [PingOutcome(target: google, statistics: ping([])), PingOutcome(target: cloudflare, statistics: ping([5, 5, 5]))],
-            publicDNSReachable: true
-        )
-        #expect(stage.level == .warning)
-    }
-
-    @Test("ping を実行できなければ不明（全体の判定に使わない）")
-    func internetUnknown() {
+    @Test("公開DNSを確認できない（実行できない）だけなら 🔴 にしない")
+    func publicDNSUnavailable() {
         var input = healthy
-        input.internet = [PingOutcome(target: google, statistics: nil)]
-        let report = DiagnosticsEvaluator.evaluate(input)
-        #expect(report.stage(.internet)?.level == .unknown)
-        #expect(report.menuBarLevel == .ok)
+        input.web = nil
+        input.dns = dns(routerDNS, ok: true) + [DNSOutcome(server: googleDNS, name: "google.com", result: .unavailable(reason: "x"))]
+        #expect(DiagnosticsEvaluator.evaluate(input).menuBarLevel == .ok)
     }
 
-    // MARK: - 4. DNS
+    // MARK: - 3. DNS
 
     @Test("ルーター配布のDNSだけが失敗したら回避方法を表示")
     func routerDNSOnlyFails() {
@@ -267,18 +301,18 @@ struct DiagnosticsEvaluatorTests {
         #expect(stage.items.count == 1)
     }
 
-    @Test("DNS が 🔴 でも外部に接続できていればメニューバーは 🟡")
+    @Test("どのDNSでも失敗したが HTTPS で接続できていればメニューバーは 🟡")
     func dnsErrorMenuBar() {
         var input = healthy
         input.dns = dns(routerDNS, ok: false) + dns(googleDNS, ok: false) + dns(cloudflareDNS, ok: false)
         let report = DiagnosticsEvaluator.evaluate(input)
         #expect(report.stage(.dns)?.level == .error)
-        #expect(report.stage(.internet)?.level == .ok)
+        #expect(report.cause?.message.hasPrefix("どのDNSでも") == true)
         #expect(report.menuBarLevel == .warning)
         #expect(report.cause?.level == .error)
     }
 
-    // MARK: - 5. Web
+    // MARK: - 4. Web
 
     @Test("HTTPS のしきい値（1秒）と失敗")
     func web() {
@@ -301,7 +335,7 @@ struct DiagnosticsEvaluatorTests {
     @Test("原因の候補は最初の 🔴、無ければ最初の 🟡")
     func causeOrder() {
         var input = healthy
-        // 2. ルーターが 🟡（ロスあり）、4. DNS が 🔴
+        // 2. ルーターが 🟡（ロスあり）、3. DNS が 🔴
         input.router = RouterInput(gatewayAddress: "192.168.1.1", statistics: ping([50, 50], sent: 3))
         input.dns = dns(routerDNS, ok: false) + dns(googleDNS, ok: false) + dns(cloudflareDNS, ok: false)
         let report = DiagnosticsEvaluator.evaluate(input)
@@ -312,6 +346,17 @@ struct DiagnosticsEvaluatorTests {
         let warningOnly = DiagnosticsEvaluator.evaluate(input)
         #expect(warningOnly.cause?.level == .warning)
         #expect(warningOnly.cause?.message.hasPrefix("ルーターまでの応答が遅い") == true)
+    }
+
+    @Test("キャプティブポータルは、ほかの段階が 🔴 でも原因の候補で最優先")
+    func captivePortalFirst() {
+        var input = healthy
+        input.dns = dns(routerDNS, ok: true) + dns(googleDNS, ok: false) + dns(cloudflareDNS, ok: false)
+        input.web = webDown
+        input.captivePortal = .detected
+        let report = DiagnosticsEvaluator.evaluate(input)
+        #expect(report.cause?.level == .error)
+        #expect(report.cause?.message.contains("ログイン画面") == true)
     }
 
     @Test("StatusLevel.worst は unknown を無視する")

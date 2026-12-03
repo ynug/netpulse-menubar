@@ -3,47 +3,57 @@ import Foundation
 /// 測定した値から 🟢 / 🟡 / 🔴 と「原因の候補」を決める（docs/SPEC.md 4章）
 public enum DiagnosticsEvaluator {
     public static func evaluate(_ input: DiagnosticsInput) -> DiagnosticsReport {
-        let reachable = externalReachability(input)
+        let webReachable = webReachability(input.web)
+        let externalReachable = publicDNSReachable(input.dns) || webReachable == true
         var stages: [StageResult] = []
         if let local = input.local { stages.append(evaluateMac(local)) }
         if let router = input.router {
-            stages.append(evaluateRouter(router, externalReachable: reachable.any, fastestExternalMs: fastestExternalMs(input)))
+            stages.append(evaluateRouter(router, externalReachable: externalReachable, fastestExternalMs: fastestPublicDNSMs(input.dns)))
         }
-        if let internet = input.internet { stages.append(evaluateInternet(internet, publicDNSReachable: reachable.publicDNS)) }
-        if let dns = input.dns { stages.append(evaluateDNS(dns)) }
+        if let dns = input.dns { stages.append(evaluateDNS(dns, webReachable: webReachable)) }
         if let web = input.web { stages.append(evaluateWeb(web, captivePortal: input.captivePortal)) }
         let quality = input.quality.map(evaluateQuality)
+        // 外部に出られない：公開DNSがすべて失敗し、HTTPS でも接続できない（確認していない場合も含む）
+        let externalUnreachable = publicDNSAllFailed(input.dns ?? []) && webReachable != true
         return DiagnosticsReport(
             stages: stages,
             quality: quality,
             cause: cause(of: stages, quality: quality ?? []),
-            menuBarLevel: menuBarLevel(of: stages)
+            menuBarLevel: menuBarLevel(of: stages, externalUnreachable: externalUnreachable)
         )
     }
 
-    // MARK: - 外部への到達性
+    // MARK: - 外部への到達性（公開DNSと HTTPS で判断する。外部への ping は行わない）
 
-    private struct Reachability {
-        /// 外部IPへの ping が1つでも届いた
-        var ping = false
-        /// 公開DNSで1つでも名前解決できた
-        var publicDNS = false
-        var any: Bool { ping || publicDNS }
-    }
-
-    /// 外部 ping の中で最も速い応答時間（中央値、ms）
-    private static func fastestExternalMs(_ input: DiagnosticsInput) -> Double? {
-        input.internet?.compactMap { $0.statistics?.medianMs }.min()
-    }
-
-    private static func externalReachability(_ input: DiagnosticsInput) -> Reachability {
-        var result = Reachability()
-        result.ping = input.internet?.contains { ($0.statistics?.received ?? 0) > 0 } ?? false
-        result.publicDNS = input.dns?.contains {
+    /// 公開DNSで1つでも名前解決できたか
+    private static func publicDNSReachable(_ outcomes: [DNSOutcome]?) -> Bool {
+        outcomes?.contains {
             if $0.server.kind == .publicResolver, case .success = $0.result { return true }
             return false
         } ?? false
-        return result
+    }
+
+    /// 公開DNSがすべて失敗したか（成功が1つも無く、失敗が1つ以上ある。確認できないものは数えない）
+    /// バックグラウンドのチェックでは、これが true のときだけ HTTPS で外部に出られるかを確認する
+    public static func publicDNSAllFailed(_ outcomes: [DNSOutcome]) -> Bool {
+        let results = outcomes.filter { $0.server.kind == .publicResolver }.map(\.result)
+        let hasSuccess = results.contains { if case .success = $0 { return true }; return false }
+        let hasFailure = results.contains { if case .failure = $0 { return true }; return false }
+        return hasFailure && !hasSuccess
+    }
+
+    /// HTTPS で1つでも接続できたか（確認していなければ nil）
+    private static func webReachability(_ outcomes: [HTTPSOutcome]?) -> Bool? {
+        guard let outcomes, !outcomes.isEmpty else { return nil }
+        return outcomes.contains { if case .success = $0.result { return true }; return false }
+    }
+
+    /// 公開DNSの最も速い応答時間（ms）。ルーターの応答時間と比べるために使う
+    private static func fastestPublicDNSMs(_ outcomes: [DNSOutcome]?) -> Double? {
+        outcomes?.compactMap { outcome -> Double? in
+            guard outcome.server.kind == .publicResolver, case let .success(ms, _) = outcome.result else { return nil }
+            return ms
+        }.min()
     }
 
     // MARK: - 1. 自分のMac
@@ -80,7 +90,8 @@ public enum DiagnosticsEvaluator {
 
     // MARK: - 2. ルーター
 
-    /// - Parameter fastestExternalMs: 外部 ping の最も速い応答時間（中央値）。ルーターより速ければ、ルーターの遅さは問題にしない
+    /// - Parameter externalReachable: 公開DNSまたは HTTPS で外部に届いたか
+    /// - Parameter fastestExternalMs: 公開DNSの最も速い応答時間。ルーターより速ければ、ルーターの遅さは問題にしない
     static func evaluateRouter(_ router: RouterInput, externalReachable: Bool, fastestExternalMs: Double? = nil) -> StageResult {
         guard let gateway = router.gatewayAddress else {
             return StageResult(
@@ -132,51 +143,11 @@ public enum DiagnosticsEvaluator {
         )
     }
 
-    // MARK: - 3. 外部への接続
+    // MARK: - 3. DNS
 
-    static func evaluateInternet(_ outcomes: [PingOutcome], publicDNSReachable: Bool) -> StageResult {
-        let items = outcomes.map { outcome -> CheckItem in
-            let id = "internet.\(outcome.target.address)"
-            let title = "\(outcome.target.address)（\(outcome.target.label)）"
-            guard let stats = outcome.statistics else {
-                return CheckItem(id: id, title: title, detail: "pingを実行できません", level: .unknown)
-            }
-            if stats.received == 0 {
-                return CheckItem(id: id, title: title, detail: "応答なし", level: .error)
-            }
-            return CheckItem(id: id, title: title, detail: Format.ping(stats), level: pingLevel(stats, warningMs: Thresholds.externalWarningMs))
-        }
-
-        let known = items.filter { $0.level != .unknown }
-        guard !known.isEmpty else {
-            return StageResult(stage: .internet, level: .unknown, items: items, message: nil)
-        }
-        if known.allSatisfy({ $0.level == .error }) {
-            // ping が全滅でも、外部のDNSに届いていれば ping が遮断されているだけとみなす
-            if publicDNSReachable {
-                return StageResult(
-                    stage: .internet, level: .warning, items: items,
-                    message: "外部へのpingが届きません。pingが遮断されている可能性があります（外部のDNSには届いています）"
-                )
-            }
-            return StageResult(
-                stage: .internet, level: .error, items: items,
-                message: "ルーターまでは届くが外に出られない → 回線かプロバイダーの障害の可能性"
-            )
-        }
-        if known.contains(where: { $0.level == .error }) {
-            return StageResult(stage: .internet, level: .warning, items: items, message: "一部の宛先にpingが届きません")
-        }
-        let level = StatusLevel.worst(of: known.map(\.level))
-        return StageResult(
-            stage: .internet, level: level, items: items,
-            message: level == .warning ? "外部への応答が遅いか、パケットロスがあります" : nil
-        )
-    }
-
-    // MARK: - 4. DNS
-
-    static func evaluateDNS(_ outcomes: [DNSOutcome]) -> StageResult {
+    /// - Parameter webReachable: HTTPS で1つでも接続できたか（確認していなければ nil）。
+    ///   公開DNSがすべて失敗したときに、DNSの遮断か、外に出られないのかを分けるために使う
+    static func evaluateDNS(_ outcomes: [DNSOutcome], webReachable: Bool? = nil) -> StageResult {
         // サーバーごとにまとめる（並び順は入力の順）
         var servers: [DNSServer] = []
         for outcome in outcomes where !servers.contains(outcome.server) {
@@ -223,10 +194,25 @@ public enum DiagnosticsEvaluator {
         guard !known.isEmpty else {
             return StageResult(stage: .dns, level: .unknown, items: items, message: nil)
         }
+        let routerAnyFailed = servers.contains { $0.kind == .router && serverLevels[$0] == .error }
+        if publicDNSAllFailed(outcomes), webReachable == true, !routerAnyFailed {
+            // 社内のDNSしか使わせないネットワークなど。公開DNSには届かないが、外には出られている
+            return StageResult(
+                stage: .dns, level: .warning, items: items,
+                message: "外部のDNS（8.8.8.8・1.1.1.1）への通信が遮断されている可能性があります（Webには接続できています）"
+            )
+        }
         if known.allSatisfy({ $0.level == .error }) {
             return StageResult(
                 stage: .dns, level: .error, items: items,
                 message: "どのDNSでも名前解決できません → DNSの通信が遮断されているか、外部に接続できていない可能性"
+            )
+        }
+        if publicDNSAllFailed(outcomes), webReachable != true {
+            // ルーター配布のDNSは使えるが、公開DNSにも HTTPS にも届かない
+            return StageResult(
+                stage: .dns, level: .error, items: items,
+                message: "ルーターまでは届くが外に出られない → 回線かプロバイダーの障害の可能性"
             )
         }
         let routerServers = servers.filter { $0.kind == .router && serverLevels[$0] != .unknown }
@@ -249,7 +235,10 @@ public enum DiagnosticsEvaluator {
         )
     }
 
-    // MARK: - 5. Web
+    // MARK: - 4. Web
+
+    /// キャプティブポータルの行の ID（原因の候補で最優先にするため）
+    static let captivePortalItemID = "web.captive"
 
     static func evaluateWeb(_ outcomes: [HTTPSOutcome], captivePortal: CaptivePortalResult? = nil) -> StageResult {
         var items = outcomes.map { outcome -> CheckItem in
@@ -266,16 +255,16 @@ public enum DiagnosticsEvaluator {
         let captiveTitle = "ログイン画面（キャプティブポータル）"
         switch captivePortal {
         case .detected?:
-            items.append(CheckItem(id: "web.captive", title: captiveTitle, detail: "ログイン画面で止まっています", level: .error))
+            items.append(CheckItem(id: captivePortalItemID, title: captiveTitle, detail: "ログイン画面で止まっています", level: .error))
             // ログイン画面が原因なら、それを最優先で伝える
             return StageResult(
                 stage: .web, level: .error, items: items,
                 message: "ホテルなどのログイン画面で止まっています → ブラウザで任意のWebページを開き、ログインしてください"
             )
         case .notDetected?:
-            items.append(CheckItem(id: "web.captive", title: captiveTitle, detail: "なし", level: .ok))
+            items.append(CheckItem(id: captivePortalItemID, title: captiveTitle, detail: "なし", level: .ok))
         case let .unavailable(reason)?:
-            items.append(CheckItem(id: "web.captive", title: captiveTitle, detail: reason, level: .unknown))
+            items.append(CheckItem(id: captivePortalItemID, title: captiveTitle, detail: reason, level: .unknown))
         case nil:
             break
         }
@@ -322,10 +311,15 @@ public enum DiagnosticsEvaluator {
 
     // MARK: - まとめ
 
-    /// 原因の候補：最初の 🔴 の段階、無ければ最初の 🟡 の段階、
+    /// 原因の候補：キャプティブポータルを検出していれば最優先、次に最初の 🔴 の段階、無ければ最初の 🟡 の段階、
     /// 段階チェックに問題が無ければパケットロス（20回の ping）
     static func cause(of stages: [StageResult], quality: [CheckItem] = []) -> DiagnosticsReport.Cause? {
         guard !stages.isEmpty else { return nil }
+        if let web = stages.first(where: { $0.stage == .web }),
+           web.items.contains(where: { $0.id == captivePortalItemID && $0.level == .error }),
+           let message = web.message {
+            return .init(level: .error, message: message)
+        }
         let sorted = stages.sorted { $0.stage < $1.stage }
         for level in [StatusLevel.error, .warning] {
             if let stage = sorted.first(where: { $0.level == level }), let message = stage.message {
@@ -335,16 +329,16 @@ public enum DiagnosticsEvaluator {
         if let lossy = quality.first(where: { $0.level == .warning || $0.level == .error }) {
             return .init(
                 level: .warning,
-                message: "\(lossy.title)へのパケットロスがあります → Wi-Fiの電波や回線が不安定な可能性"
+                message: "\(lossy.title)へのパケットロスがあります → Wi-Fiの電波やLANの接続が不安定な可能性"
             )
         }
         return .init(level: .ok, message: "問題は見つかりませんでした")
     }
 
-    /// メニューバーの丸：外部につながらない（Mac か外部への接続が 🔴）なら 🔴、何か異常があれば 🟡
-    static func menuBarLevel(of stages: [StageResult]) -> StatusLevel {
-        let blocking: Set<DiagnosticStage> = [.mac, .internet]
-        if stages.contains(where: { blocking.contains($0.stage) && $0.level == .error }) {
+    /// メニューバーの丸：外部につながらない（Mac が 🔴、または外部に出られない）なら 🔴、何か異常があれば 🟡
+    /// - Parameter externalUnreachable: 公開DNSがすべて失敗し、HTTPS でも接続できない
+    static func menuBarLevel(of stages: [StageResult], externalUnreachable: Bool = false) -> StatusLevel {
+        if externalUnreachable || stages.contains(where: { $0.stage == .mac && $0.level == .error }) {
             return .error
         }
         let worst = StatusLevel.worst(of: stages.map(\.level))

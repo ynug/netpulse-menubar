@@ -4,7 +4,6 @@ import Foundation
 public enum DiagnosticStage: Int, CaseIterable, Comparable, Sendable {
     case mac = 1
     case router
-    case internet
     case dns
     case web
 
@@ -12,7 +11,6 @@ public enum DiagnosticStage: Int, CaseIterable, Comparable, Sendable {
         switch self {
         case .mac: "自分のMac"
         case .router: "ルーター"
-        case .internet: "外部への接続"
         case .dns: "DNS"
         case .web: "Web（HTTPS）"
         }
@@ -25,22 +23,20 @@ public enum DiagnosticStage: Int, CaseIterable, Comparable, Sendable {
 
 // MARK: - 入力（測定した生の値）
 
-/// 段階チェックの入力。nil の段階は未実行（バックグラウンドのチェックでは web が nil）
+/// 段階チェックの入力。nil の段階は未実行（バックグラウンドのチェックでは、公開DNSがすべて失敗したとき以外は web が nil）
 public struct DiagnosticsInput: Equatable, Sendable {
     public var local: LocalInput?
     public var router: RouterInput?
-    public var internet: [PingOutcome]?
     public var dns: [DNSOutcome]?
     public var web: [HTTPSOutcome]?
     /// キャプティブポータルの検出（Web の段階で判定する）
     public var captivePortal: CaptivePortalResult?
-    /// パケットロス・ジッター（20回の ping）
+    /// パケットロス・ジッター（ゲートウェイへの20回の ping）
     public var quality: [PingOutcome]?
 
     public init(
         local: LocalInput? = nil,
         router: RouterInput? = nil,
-        internet: [PingOutcome]? = nil,
         dns: [DNSOutcome]? = nil,
         web: [HTTPSOutcome]? = nil,
         captivePortal: CaptivePortalResult? = nil,
@@ -48,7 +44,6 @@ public struct DiagnosticsInput: Equatable, Sendable {
     ) {
         self.local = local
         self.router = router
-        self.internet = internet
         self.dns = dns
         self.web = web
         self.captivePortal = captivePortal
