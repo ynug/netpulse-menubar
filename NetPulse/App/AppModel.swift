@@ -15,13 +15,13 @@ final class AppModel {
     private(set) var globalIPv4: String?
     private(set) var globalIPv6: String?
 
-    /// 障害チェックタブに表示する結果（段階チェック1〜5。実行中は途中までの結果）
+    /// ポップアップに表示する結果（段階チェック1〜4。実行中は途中までの結果）
     private(set) var fullReport: DiagnosticsReport?
     /// メニューバーの丸の色（最後に終わったチェックの結果）
     private(set) var menuBarLevel: StatusLevel?
     /// 実行中のチェックの範囲（実行していなければ nil）
     private(set) var runningScope: DiagnosticsRunner.Scope?
-    /// 最後に段階チェック1〜5が終わった時刻
+    /// 最後に段階チェック1〜4が終わった時刻
     private(set) var lastFullCheck: Date?
 
     /// メニューバーの表示形式（UserDefaults に保存する）
@@ -39,9 +39,6 @@ final class AppModel {
     private(set) var wifi: WiFiDetails?
     /// VPN・プロキシ・MTU
     private(set) var connection: ConnectionDetails?
-    /// traceroute の結果と実行中か
-    private(set) var traceroute: TracerouteResult?
-    private(set) var isTracerouteRunning = false
 
     var menuBarDisplay: MenuBarDisplay {
         menuBarDisplay(mode: displayMode)
@@ -79,7 +76,6 @@ final class AppModel {
     @ObservationIgnored private var runID = 0
     @ObservationIgnored private var wakeObserver: (any NSObjectProtocol)?
     @ObservationIgnored private(set) var isDemo = false
-    @ObservationIgnored private var tracerouteTask: Task<Void, Never>?
 
     /// 監視とタイマーを始める
     func start() {
@@ -92,7 +88,7 @@ final class AppModel {
                 self?.apply(snapshot)
             }
         })
-        // バックグラウンドのチェック（段階チェック1〜4）
+        // バックグラウンドのチェック（段階チェック1〜3）
         tasks.append(Task { [weak self] in
             while !Task.isCancelled {
                 try? await Task.sleep(for: Self.backgroundInterval)
@@ -129,17 +125,6 @@ final class AppModel {
     func openWiFiSettings() {
         guard let url = URL(string: "x-apple.systempreferences:com.apple.wifi-settings-extension") else { return }
         NSWorkspace.shared.open(url)
-    }
-
-    /// traceroute を実行する（ボタンを押したときだけ）
-    func runTraceroute() {
-        guard !isDemo, !isTracerouteRunning else { return }
-        isTracerouteRunning = true
-        tracerouteTask = Task { [weak self] in
-            let result = await TracerouteRunner.run()
-            self?.traceroute = result
-            self?.isTracerouteRunning = false
-        }
     }
 
     /// Wi-Fi・VPN・プロキシ・MTU を読み直す（Mac 内で完結するのですぐ終わる）
@@ -181,7 +166,7 @@ final class AppModel {
         launchAtLogin = SMAppService.mainApp.status == .enabled
     }
 
-    /// 段階チェック1〜5を実行する
+    /// 段階チェック1〜4を実行する
     /// - Parameter force: false なら、前回から30秒以内は実行しない
     func requestFullCheck(force: Bool) {
         guard !isDemo else { return }
@@ -222,10 +207,6 @@ final class AppModel {
             guard !Task.isCancelled, let self else { return }
             self.refreshGlobalIPs()
             self.refreshDetails()
-            // ネットワークが変わったら、前の traceroute の結果は意味がないので消す
-            self.tracerouteTask?.cancel()
-            self.traceroute = nil
-            self.isTracerouteRunning = false
             self.checkTask?.cancel()
             self.runningScope = nil
             self.startCheck(.full)
@@ -292,7 +273,6 @@ extension AppModel {
         lastFullCheck = DemoData.checkedAt
         wifi = DemoData.wifi
         connection = DemoData.connection
-        traceroute = DemoData.traceroute
     }
 }
 #endif

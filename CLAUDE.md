@@ -56,7 +56,7 @@ macOSメニューバーアプリ「NetPulse」の開発ルール。仕様は `do
 - Swift 6 言語モード（strict concurrency）。対象は macOS 27 以降、Xcodeは最新
 - UIの表示言語は日本語のみ（String Catalog `Localizable.xcstrings` を使う）
 - コードのコメントは日本語
-- 外部コマンド（`ping` `traceroute`）は `Process` で実行し、存在しない・失敗した場合はその項目だけ無効にする
+- 外部コマンド（`ping`）は `Process` で実行し、存在しない・失敗した場合はその項目だけ無効にする
 
 ## 6. よく使うコマンド
 

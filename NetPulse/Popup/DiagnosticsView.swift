@@ -40,14 +40,16 @@ struct DiagnosticsView: View {
 
             Divider().padding(.vertical, 2)
 
-            QualitySection(items: model.fullReport?.quality, isRunning: model.isFullCheckRunning)
+            // ゲートウェイが無い（計測していない）ときは出さない
+            if model.fullReport?.quality?.isEmpty != true {
+                QualitySection(items: model.fullReport?.quality, isRunning: model.isFullCheckRunning)
+            }
             if let wifi = model.wifi {
                 WiFiSection(wifi: wifi)
             }
             if let connection = model.connection {
                 ConnectionSection(connection: connection, ipv6Reachable: model.globalIPv6 != nil)
             }
-            TracerouteSection(model: model)
         }
         .padding(.horizontal, 12)
         .padding(.bottom, 12)
@@ -169,7 +171,7 @@ private struct StageSection: View {
     }
 }
 
-/// パケットロス・ジッター（20回の ping）
+/// パケットロス・ジッター（ゲートウェイへの20回の ping）
 private struct QualitySection: View {
     let items: [CheckItem]?
     let isRunning: Bool
@@ -220,55 +222,6 @@ private struct ConnectionSection: View {
                 value: connection.proxies.isEmpty ? "なし" : connection.proxies.joined(separator: "・"))
             InfoRow(title: "MTU", value: connection.mtu.map(String.init) ?? "—")
             InfoRow(title: "IPv6での外部接続", value: ipv6Reachable ? "できる" : "できない")
-        }
-    }
-}
-
-/// traceroute（ボタンを押したときだけ実行）
-private struct TracerouteSection: View {
-    let model: AppModel
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: 4) {
-            HStack {
-                SectionHeader(
-                    title: "traceroute（\(CheckTargets.tracerouteTarget)）", showsDot: false,
-                    isRunning: model.isTracerouteRunning)
-                Spacer()
-                Button(model.traceroute == nil ? "実行" : "再実行") {
-                    model.runTraceroute()
-                }
-                .controlSize(.small)
-                .disabled(model.isTracerouteRunning)
-            }
-
-            if model.isTracerouteRunning {
-                Text("経路を調べています（最大30秒ほど）…")
-                    .font(.callout)
-                    .foregroundStyle(.secondary)
-                    .padding(.leading, 16)
-            } else if let result = model.traceroute {
-                Text(verbatim: result.summary)
-                    .font(.callout.weight(.medium))
-                    .padding(.leading, 16)
-                ForEach(result.hops) { hop in
-                    HStack(spacing: 6) {
-                        Text(verbatim: "\(hop.number)")
-                            .frame(width: 18, alignment: .trailing)
-                        Text(verbatim: hop.address ?? "*")
-                        Spacer(minLength: 8)
-                        Text(verbatim: hop.milliseconds.map(Format.milliseconds) ?? "応答なし")
-                            .foregroundStyle(.secondary)
-                    }
-                    .font(.callout.monospacedDigit())
-                    .padding(.leading, 16)
-                }
-            } else {
-                Text("どこで通信が止まっているかを調べます")
-                    .font(.callout)
-                    .foregroundStyle(.secondary)
-                    .padding(.leading, 16)
-            }
         }
     }
 }

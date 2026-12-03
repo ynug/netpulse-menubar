@@ -2,49 +2,6 @@ import Foundation
 import Testing
 @testable import NetPulseCore
 
-@Suite("traceroute の解析")
-struct TracerouteParserTests {
-    @Test("途中のルーターが応答しなくても宛先に届けば到達")
-    func reached() {
-        let output = """
-        traceroute to 8.8.8.8 (8.8.8.8), 12 hops max, 48 byte packets
-         1  192.168.1.1  0.615 ms
-         2  *
-         3  *
-         4  8.8.8.8  2.387 ms
-        """
-        let result = TracerouteParser.parse(output, target: "8.8.8.8")
-        #expect(result.hops == [
-            TracerouteHop(number: 1, address: "192.168.1.1", milliseconds: 0.615),
-            TracerouteHop(number: 2, address: nil, milliseconds: nil),
-            TracerouteHop(number: 3, address: nil, milliseconds: nil),
-            TracerouteHop(number: 4, address: "8.8.8.8", milliseconds: 2.387),
-        ])
-        #expect(result.reachedTarget)
-        #expect(result.summary == "8.8.8.8 まで届きました（4ホップ）")
-    }
-
-    @Test("途中で止まった場合は最後に応答したホップを示す")
-    func stopped() {
-        let output = """
-         1  192.168.1.1  0.6 ms
-         2  198.51.100.1  5.1 ms !H
-         3  *
-        """
-        let result = TracerouteParser.parse(output, target: "8.8.8.8")
-        #expect(!result.reachedTarget)
-        #expect(result.summary == "ホップ2（198.51.100.1）の先で止まっています")
-    }
-
-    @Test("まったく応答が無い")
-    func noReply() {
-        let result = TracerouteParser.parse(" 1  *\n 2  *\n", target: "8.8.8.8")
-        #expect(result.hops.count == 2)
-        #expect(result.summary.hasPrefix("応答がありません"))
-        #expect(TracerouteParser.parse("", target: "8.8.8.8").hops.isEmpty)
-    }
-}
-
 @Suite("キャプティブポータルの検出")
 struct CaptivePortalTests {
     @Test("Success が返ればログイン画面なし")
@@ -82,9 +39,9 @@ struct CaptivePortalTests {
     }
 }
 
-@Suite("パケットロス・ジッター（20回の ping）")
+@Suite("パケットロス・ジッター（ゲートウェイへの20回の ping）")
 struct QualityTests {
-    private let target = PingTarget(address: "8.8.8.8", label: "Google")
+    private let target = PingTarget(address: "192.168.1.1", label: "ゲートウェイ")
 
     private func stats(sent: Int = 20, times: [Double]) -> PingStatistics {
         PingStatistics(transmitted: sent, received: times.count, roundTripTimes: times)
@@ -108,7 +65,7 @@ struct QualityTests {
         )
         let report = DiagnosticsEvaluator.evaluate(input)
         #expect(report.cause?.level == .warning)
-        #expect(report.cause?.message.contains("パケットロス") == true)
+        #expect(report.cause?.message == "192.168.1.1（ゲートウェイ）へのパケットロスがあります → Wi-Fiの電波やLANの接続が不安定な可能性")
         // メニューバーの色には使わない（バックグラウンドでは計測しないため）
         #expect(report.menuBarLevel == .ok)
     }

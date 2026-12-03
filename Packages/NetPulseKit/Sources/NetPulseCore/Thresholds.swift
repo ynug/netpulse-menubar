@@ -1,10 +1,8 @@
 /// 🟡 / 🔴 のしきい値（docs/SPEC.md 4章「しきい値」）
 public enum Thresholds {
     /// ゲートウェイ ping の応答時間（ms、3回の中央値）。これ以上で 🟡。
-    /// ただし外部 ping のほうが速ければ、ルーターが ping への応答を後回しにしているだけとみなして 🟢 のままにする
+    /// ただし公開DNSの応答のほうが速ければ、ルーターが ping への応答を後回しにしているだけとみなして 🟢 のままにする
     public static let gatewayWarningMs: Double = 30
-    /// 外部 ping の応答時間（ms）。これ以上で 🟡
-    public static let externalWarningMs: Double = 100
     /// パケットロス率（0〜1）。これ以上で 🟡
     public static let packetLossWarning: Double = 0.05
     /// DNS の応答時間（ms）。これ以上で 🟡

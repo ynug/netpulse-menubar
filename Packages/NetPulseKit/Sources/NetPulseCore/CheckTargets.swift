@@ -3,11 +3,7 @@ import Foundation
 /// 障害チェックの問い合わせ先（docs/SPEC.md 7章「外部問い合わせ先一覧」）
 /// ここに無い宛先への通信は追加しない。変更する場合は SPEC.md と合わせて合意を取る
 public enum CheckTargets {
-    /// 外部 ping の宛先
-    public static let pingTargets: [PingTarget] = [
-        PingTarget(address: "8.8.8.8", label: "Google"),
-        PingTarget(address: "1.1.1.1", label: "Cloudflare"),
-    ]
+    // 外部への ping・traceroute は行わない（pingを遮断するネットワークで誤判定になるため。docs/SPEC.md 4章）
 
     /// 公開DNSサーバー（ルーター配布のDNSは実行時に取得する）
     public static let publicDNSServers: [DNSServer] = [
@@ -27,12 +23,8 @@ public enum CheckTargets {
     /// キャプティブポータル（ホテルなどのログイン画面）の検出先（Apple。macOS 自身も使っている）
     public static let captivePortalURL = URL(string: "http://captive.apple.com/hotspot-detect.html")!
 
-    /// パケットロス・ジッターの計測（20回の ping）の宛先。ゲートウェイは実行時に取得する
-    public static let qualityExternalTarget = PingTarget(address: "8.8.8.8", label: "Google")
+    /// パケットロス・ジッターの計測（ゲートウェイへの ping）の回数
     public static let qualityPingCount = 20
-
-    /// traceroute の宛先
-    public static let tracerouteTarget = "8.8.8.8"
 
     /// グローバルIPの取得先（Cloudflare）
     public static let globalIPv4TraceURL = URL(string: "https://1.1.1.1/cdn-cgi/trace")!
